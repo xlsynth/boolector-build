@@ -1,4 +1,5 @@
 name: Build and Release Bitwuzla
+run-name: Build Bitwuzla ${{ inputs.bitwuzla_ref }}
 
 permissions:
   contents: read
@@ -10,6 +11,10 @@ on:
         description: 'Bitwuzla branch, tag, or commit SHA (default is 0.11.1)'
         required: true
         default: b57d38998d48332fb146dbe4c3f868a1e5a538cd
+      backfill:
+        description: 'Publish without changing which release GitHub marks as Latest'
+        type: boolean
+        default: false
 
 jobs:
   resolve:
@@ -96,6 +101,7 @@ jobs:
         working-directory: artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKFILL: ${{ inputs.backfill }}
           BUILD_ID: ${{ needs.build.outputs.build_id }}
           UPSTREAM_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
@@ -105,8 +111,12 @@ jobs:
             test -s "$file" && test -s "$file.sha256" || exit 1
           done
           sha256sum -c ./*.sha256
+          latest_args=()
+          if [[ "$BACKFILL" == true ]]; then
+            latest_args+=(--latest=false)
+          fi
           gh release create "bitwuzla-binaries-$BUILD_ID" \
-            ./* \
+            "${latest_args[@]}" ./* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Bitwuzla $BUILD_ID" \
             --notes "Built from https://github.com/bitwuzla/bitwuzla/commit/$UPSTREAM_SHA for Rocky Linux 8 (x86_64) and macOS (arm64). The archives include headers, libraries, symlinks and licenses. See the [setup instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#bitwuzla-releases) for runtime dependencies."

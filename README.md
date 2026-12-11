@@ -24,6 +24,8 @@ Run **Build and Release Bitwuzla** manually to publish both platforms. The defau
 is the pinned commit for [0.11.1](https://github.com/bitwuzla/bitwuzla/releases/tag/0.11.1).
 Set `bitwuzla_ref` to another tag (such as `0.8.0`), branch or full commit SHA
 to build that revision. The workflow resolves the ref once for both platforms.
+Select `backfill` when publishing an older revision to preserve the repository's
+current Latest release.
 
 Release tags use `bitwuzla-binaries-<version>-<sha12>`. Each archive and its
 top-level directory use `bitwuzla-<version>-<sha12>-<platform>`, where
@@ -56,8 +58,10 @@ Individual libraries are also available as
 Standalone downloads must be renamed to match the library names your
 application loads.
 
-Bitwuzla 0.11.1 incorporates CaDiCaL and the helper libraries into
-`libbitwuzla`. It requires GMP 6.3+ and MPFR 4.2.1+ on the host
+Bitwuzla 0.10.0 and 0.11.1 incorporate CaDiCaL and the three helper libraries
+into `libbitwuzla`. Version 0.9.1 incorporates CaDiCaL and ships the helpers
+(`libbitwuzlabb`, `libbitwuzlabv`, `libbitwuzlals`) separately. All three
+versions require GMP 6.3+ and MPFR 4.2.1+ on the host
 (`brew install gmp mpfr` on macOS). Stock Rocky 8 lacks `libmpfr.so.6`.
 The [Rocky build script](scripts/setup-bitwuzla-rocky8.sh) shows how to build
 both dependencies. Bitwuzla 0.8.0 uses GMP and ships the four companion
