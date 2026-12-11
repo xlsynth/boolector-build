@@ -52,9 +52,9 @@ prefix="$PWD/$name"
 cc -I"$prefix/include" example.c -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" -lbitwuzla
 ```
 
-For 0.10.0 and 0.11.1, download the accompanying
+For 0.11.1, download the accompanying
 `<version>-<sha12>-symfpu.LICENSE-BSD` release asset for the full SymFPU
-BSD terms. The archives for these releases include the short license notice.
+BSD terms. The 0.11.1 archives include the short license notice.
 
 Individual libraries are also available as
 `lib<name>-<version>-<sha12>-<platform>.so` or `.dylib`, each with a
