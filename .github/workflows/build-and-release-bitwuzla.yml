@@ -76,6 +76,10 @@ jobs:
           if [[ "$PLATFORM" == rocky8 ]]; then
             source /opt/rh/gcc-toolset-14/enable
             export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+          else
+            # Before 0.10, Bitwuzla misses the search path for MPFR's -lgmp.
+            gmp_prefix=$(brew --prefix gmp)
+            export LDFLAGS="-L$gmp_prefix/lib ${LDFLAGS:-}"
           fi
           bash ../scripts/build-bitwuzla.sh "$PLATFORM"
 
