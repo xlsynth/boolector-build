@@ -17,6 +17,10 @@ cp -R include "$name/"
 cp COPYING "$name/bitwuzla.COPYING"
 cp subprojects/cadical-*/LICENSE "$name/cadical.LICENSE"
 cp subprojects/symfpu/LICENSE "$name/symfpu.LICENSE"
+# Newer SymFPU revisions keep the BSD terms in a separate file.
+if [[ -f subprojects/symfpu/LICENSE-BSD ]]; then
+  cp subprojects/symfpu/LICENSE-BSD "$name/symfpu.LICENSE-BSD"
+fi
 
 # Older releases also build shared helper libraries and a separate CaDiCaL.
 # Preserve linker names and symlinks, e.g. libbitwuzla.so -> libbitwuzla.so.0.
@@ -68,7 +72,7 @@ done
 )
 # Both builds use the same upstream sources. Publish the licenses once.
 if [[ "$platform" == rocky8 ]]; then
-  for license in "$prefix"/*.COPYING "$prefix"/*.LICENSE; do
+  for license in "$prefix"/*.COPYING "$prefix"/*.LICENSE "$prefix"/*.LICENSE-BSD; do
     cp "$license" "artifacts/$build_id-$(basename "$license")"
   done
 fi
