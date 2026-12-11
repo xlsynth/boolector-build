@@ -1,193 +1,112 @@
-name: Build and Release Bitwuzla and Associated CaDiCaL
+name: Build and Release Bitwuzla
 
 permissions:
-  contents: write
-  packages: read
+  contents: read
 
 on:
   workflow_dispatch:
     inputs:
       bitwuzla_ref:
-        description: 'Bitwuzla git ref to build (branch, tag, or SHA)'
-        required: false
-        default: b29041fbbe6318cb4c19a6e11c7616efc4cb4d32
-
-env:
-  BITWUZLA_REF: ${{ inputs.bitwuzla_ref || 'b29041fbbe6318cb4c19a6e11c7616efc4cb4d32' }}
+        description: 'Bitwuzla branch, tag, or commit SHA (default is 0.11.1)'
+        required: true
+        default: b57d38998d48332fb146dbe4c3f868a1e5a538cd
 
 jobs:
-  bitwuzla-build-linux:
+  resolve:
     runs-on: ubuntu-latest
-    container: rockylinux:8
-
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: bitwuzla/bitwuzla
+          ref: ${{ inputs.bitwuzla_ref }}
+          persist-credentials: false
 
-      - name: Set up dependencies
-        run: |
-          dnf -y distro-sync --refresh
-          dnf -y install dnf-plugins-core
-          dnf config-manager --set-enabled powertools || true
-          dnf -y groupinstall "Development Tools" --nobest
-          dnf -y module enable python39
-          dnf -y install git cmake python39 python39-pip gmp-devel curl ca-certificates
-          python3.9 -m pip install --upgrade pip
-          python3.9 -m pip install "meson>=0.64" "ninja>=1.10"
-          echo "/usr/local/bin" >> $GITHUB_PATH
+      - name: Resolve the same upstream commit for both platforms
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Clone and build Bitwuzla
-        run: |
-          set -euo pipefail
-          git clone https://github.com/bitwuzla/bitwuzla
-          cd bitwuzla
-          git checkout --detach "$BITWUZLA_REF"
-          # Prefer shared libs to avoid static libc/c++ issues
-          awk -v n="$(($(wc -l < configure.py) - 4))" -v text="    build_opts.append(f'-Db_asneeded=false')" '
-            NR==n { print text }
-            { print }
-          ' configure.py > configure.py.tmp
-          mv configure.py.tmp configure.py
-          python3.9 ./configure.py --shared
-          cd build
-          ninja
+  build:
+    needs: resolve
+    strategy:
+      matrix:
+        include:
+          - platform: rocky8
+            runner: ubuntu-latest
+            container: rockylinux:8
+          - platform: osx-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    outputs:
+      build_id: ${{ steps.package.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Prepare artifact directory
+      - name: Install Rocky Linux 8 dependencies
+        if: matrix.platform == 'rocky8'
+        run: bash scripts/setup-bitwuzla-rocky8.sh
+
+      - name: Install macOS dependencies
+        if: matrix.platform == 'osx-arm64'
+        run: brew install meson ninja pkgconf gmp mpfr
+
+      - uses: actions/checkout@v4
+        with:
+          repository: bitwuzla/bitwuzla
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: bitwuzla
+          persist-credentials: false
+
+      - name: Build, package and test the shared libraries
+        id: package
+        working-directory: bitwuzla
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          set -euo pipefail
-          mkdir -p rocky8-artifacts
-          # License
-          cp bitwuzla/COPYING rocky8-artifacts/bitwuzla.COPYING
-          cp bitwuzla/subprojects/cadical-rel-2.1.2/LICENSE rocky8-artifacts/cadical.LICENSE
-          # Locate shared library and copy with conventional name
-          LIB_SO=$(realpath bitwuzla/build/src/libbitwuzla.so)
-          if [ -z "$LIB_SO" ]; then echo "libbitwuzla.so not found"; exit 1; fi
-          cp "$LIB_SO" rocky8-artifacts/libbitwuzla-rocky8.so
-          sha256sum rocky8-artifacts/libbitwuzla-rocky8.so > rocky8-artifacts/libbitwuzla-rocky8.so.sha256
-          for s in bb bv ls; do
-            src="bitwuzla/build/src/lib/libbitwuzla${s}.so"
-            dest="rocky8-artifacts/libbitwuzla${s}-rocky8.so"
-            if [ ! -f "$src" ]; then echo "libbitwuzla${s}.so not found"; exit 1; fi
-            cp "$src" "$dest"
-            sha256sum "$dest" > "${dest}.sha256"
-          done
-          LIB_CADICAL_SO=$(realpath bitwuzla/build/subprojects/cadical-rel-2.1.2/src/libcadical.so)
-          if [ -z "$LIB_CADICAL_SO" ]; then echo "libcadical.so not found"; exit 1; fi
-          cp "$LIB_CADICAL_SO" rocky8-artifacts/libcadical-rocky8.so
-          sha256sum rocky8-artifacts/libcadical-rocky8.so > rocky8-artifacts/libcadical-rocky8.so.sha256
+          if [[ "$PLATFORM" == rocky8 ]]; then
+            source /opt/rh/gcc-toolset-14/enable
+            export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+          fi
+          bash ../scripts/build-bitwuzla.sh "$PLATFORM"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bitwuzla-rocky8
-          path: rocky8-artifacts/
+          name: bitwuzla-${{ steps.package.outputs.build_id }}-${{ matrix.platform }}
+          path: bitwuzla/artifacts/
+          if-no-files-found: error
 
-  bitwuzla-build-macos:
-    name: Build for macOS ARM64
-    runs-on: macos-14
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up dependencies
-        run: |
-          brew update
-          for p in cmake ninja meson gmp python; do
-            if ! brew list --versions "$p" >/dev/null 2>&1; then
-              brew install "$p"
-            fi
-          done
-
-      - name: Clone and build Bitwuzla
-        run: |
-          set -euo pipefail
-          git clone https://github.com/bitwuzla/bitwuzla
-          cd bitwuzla
-          git checkout --detach "$BITWUZLA_REF"
-          python3 ./configure.py --shared
-          cd build
-          ninja
-
-      - name: Prepare artifact directory
-        run: |
-          set -euo pipefail
-          mkdir -p osx-arm64-artifacts
-          cp bitwuzla/COPYING osx-arm64-artifacts/bitwuzla.COPYING
-          cp bitwuzla/subprojects/cadical-rel-2.1.2/LICENSE osx-arm64-artifacts/cadical.LICENSE
-          LIB_DYLIB=$(find bitwuzla/build -type f \( -name 'libbitwuzla.dylib' -o -name 'libbitwuzla.*.dylib' \) | head -n1)
-          if [ -z "$LIB_DYLIB" ]; then echo "libbitwuzla.dylib not found"; exit 1; fi
-          cp "$LIB_DYLIB" osx-arm64-artifacts/libbitwuzla-osx-arm64.dylib
-          shasum -a 256 osx-arm64-artifacts/libbitwuzla-osx-arm64.dylib > osx-arm64-artifacts/libbitwuzla-osx-arm64.dylib.sha256
-          for s in bb bv ls; do
-            f=$(find bitwuzla/build -type f \( -name "libbitwuzla${s}.dylib" -o -name "libbitwuzla${s}.*.dylib" \) | head -n1)
-            if [ -z "${f:-}" ]; then echo "libbitwuzla${s}.dylib not found"; exit 1; fi
-            cp "$f" "osx-arm64-artifacts/libbitwuzla${s}-osx-arm64.dylib"
-            shasum -a 256 "osx-arm64-artifacts/libbitwuzla${s}-osx-arm64.dylib" > "osx-arm64-artifacts/libbitwuzla${s}-osx-arm64.dylib.sha256"
-          done
-          LIB_CADICAL_DYLIB=$(find bitwuzla/build -type f -name 'libcadical.dylib' | head -n1)
-          if [ -z "$LIB_CADICAL_DYLIB" ]; then echo "libcadical.dylib not found"; exit 1; fi
-          cp "$LIB_CADICAL_DYLIB" osx-arm64-artifacts/libcadical-osx-arm64.dylib
-          shasum -a 256 osx-arm64-artifacts/libcadical-osx-arm64.dylib > osx-arm64-artifacts/libcadical-osx-arm64.dylib.sha256
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bitwuzla-osx-arm64
-          path: osx-arm64-artifacts/
-
-  bitwuzla-release:
-    needs: [bitwuzla-build-linux, bitwuzla-build-macos]
+  release:
+    needs: [resolve, build]
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
-
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - uses: actions/download-artifact@v4
         with:
-          name: bitwuzla-rocky8
-          path: bitwuzla-rocky8
+          pattern: bitwuzla-${{ needs.build.outputs.build_id }}-*
+          merge-multiple: true
+          path: artifacts
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: bitwuzla-osx-arm64
-          path: bitwuzla-osx-arm64
-
-      - name: List downloaded files
-        run: |
-          echo "--- Rocky Linux 8 artifacts ---"
-          ls -lR bitwuzla-rocky8
-          echo "--- macOS ARM64 artifacts ---"
-          ls -lR bitwuzla-osx-arm64
-
-      - name: Create GitHub release
+      - name: Verify downloads and create GitHub release
+        working-directory: artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: bitwuzla-binaries-${{ env.BITWUZLA_REF }}
+          BUILD_ID: ${{ needs.build.outputs.build_id }}
+          UPSTREAM_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          gh release create "$TAG_NAME" \
-            bitwuzla-rocky8/libbitwuzla-rocky8.so \
-            bitwuzla-rocky8/libbitwuzla-rocky8.so.sha256 \
-            bitwuzla-rocky8/libbitwuzlabb-rocky8.so \
-            bitwuzla-rocky8/libbitwuzlabb-rocky8.so.sha256 \
-            bitwuzla-rocky8/libbitwuzlabv-rocky8.so \
-            bitwuzla-rocky8/libbitwuzlabv-rocky8.so.sha256 \
-            bitwuzla-rocky8/libbitwuzlals-rocky8.so \
-            bitwuzla-rocky8/libbitwuzlals-rocky8.so.sha256 \
-            bitwuzla-rocky8/libcadical-rocky8.so \
-            bitwuzla-rocky8/libcadical-rocky8.so.sha256 \
-            bitwuzla-rocky8/bitwuzla.COPYING \
-            bitwuzla-rocky8/cadical.LICENSE \
-            bitwuzla-osx-arm64/libbitwuzla-osx-arm64.dylib \
-            bitwuzla-osx-arm64/libbitwuzla-osx-arm64.dylib.sha256 \
-            bitwuzla-osx-arm64/libbitwuzlabb-osx-arm64.dylib \
-            bitwuzla-osx-arm64/libbitwuzlabb-osx-arm64.dylib.sha256 \
-            bitwuzla-osx-arm64/libbitwuzlabv-osx-arm64.dylib \
-            bitwuzla-osx-arm64/libbitwuzlabv-osx-arm64.dylib.sha256 \
-            bitwuzla-osx-arm64/libbitwuzlals-osx-arm64.dylib \
-            bitwuzla-osx-arm64/libbitwuzlals-osx-arm64.dylib.sha256 \
-            bitwuzla-osx-arm64/libcadical-osx-arm64.dylib \
-            bitwuzla-osx-arm64/libcadical-osx-arm64.dylib.sha256 \
-            --title "Release $TAG_NAME" \
-            --notes "Automated release of $TAG_NAME. Includes Rocky 8 (x86_64) and macOS (arm64) Bitwuzla shared libraries."
-
-
+          archives=(bitwuzla-"$BUILD_ID"-{rocky8,osx-arm64}.tar.gz)
+          libraries=(libbitwuzla-"$BUILD_ID"-{rocky8.so,osx-arm64.dylib})
+          for file in "${archives[@]}" "${libraries[@]}"; do
+            test -s "$file" && test -s "$file.sha256" || exit 1
+          done
+          sha256sum -c ./*.sha256
+          gh release create "bitwuzla-binaries-$BUILD_ID" \
+            ./* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Bitwuzla $BUILD_ID" \
+            --notes "Built from https://github.com/bitwuzla/bitwuzla/commit/$UPSTREAM_SHA for Rocky Linux 8 (x86_64) and macOS (arm64). The archives include headers, libraries, symlinks and licenses. See the [setup instructions](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#bitwuzla-releases) for runtime dependencies."
